@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="UTF-8" />
+<title>Editor de Vídeo com ffmpeg.wasm</title>
+<style>
+body {
+  font-family: Arial, sans-serif;
+  background:#222;
+  color:#fff;
+  padding:20px;
+}
+button {
+  padding:10px;
+  margin:10px 0;
+  font-size:1em;
+  cursor:pointer;
+}
+#listaTrechos li {
+  margin:5px 0;
+}
+</style>
+</head>
+<body>
+
+<h1>Editor de Vídeo: Seleção, Efeitos e Concatenar</h1>
+
+<input type="file" id="videoFileInput" accept="video/*"/>
+<br/>
+<button id="addTrecho">Adicionar Trecho</button>
+<ul id="listaTrechos"></ul>
+
+<button id="aplicarEfeito">Aplicar Efeito (preto e branco)</button>
+<br/>
+<button id="renderizar">Renderizar vídeo Final</button>
+
+<h2>Vídeo Prévia</h2>
+<video id="videoPreview" controls width="320"></video>
+
+<h2>Vídeo Final</h2>
+<video id="videoFinal" controls width="320"></video>
+<br/>
+<a id="downloadLink" style="display:none;">Baixar Vídeo Final</a>
+
+<!-- Carregar ffmpeg.wasm -->
+<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.22.0/dist/ffmpeg.min.js"></script>
+<script>
+const { createFFmpeg, fetchFile } = FFmpeg;
+
+const ffmpeg = createFFmpeg({ log: true });
+
+const inputVideo = document.getElementById('videoFileInput');
+const videoPreview = document.getElementById('videoPreview');
+const videoFinal = document.getElementById('videoFinal');
+
+const btnAddTrecho = document.getElementById('addTrecho');
+const btnRender = document.getElementById('renderizar');
+const btnEfeito = document.getElementById('aplicarEfeito');
+
+const listaTrechosUl = document.getElementById('listaTrechos');
+
+let videoFile; // arquivo carregado
+let trechos = []; // lista de trechos {inicio, fim}
+let efeitoPretoBranco = false;
+
+// Carregar vídeo
+inputVideo.onchange = () => {
+  const file = inputVideo.files[0];
+  if (file) {
+    videoFile = file;
+    const url = URL.createObjectURL(file);
+    videoPreview.src = url;
+    trechos = [];
+    listaTrechosUl.innerHTML = '';
+    efeitoPretoBranco = false;
+  }
+}
+
+// Adicionar trecho
+btnAddTrecho.onclick = () => {
+  if (!videoFile) { alert('Carregue um vídeo primeiro'); return; }
+  const inicio = prompt('Início do trecho (segundos):');
+  const fim = prompt('Fim do trecho (segundos):');
+  if (inicio !== null && fim !== null) {
+    trechos.push({ inicio: parseFloat(inicio), fim: parseFloat(fim) });
+    const li = document.createElement('li');
+    li.innerText = `De ${inicio}s até ${fim}s`;
+    listaTrechosUl.appendChild(li);
+  }
+}
+
+// Aplicar efeito
+btnEfeito.onclick = () => {
+  efeitoPretoBranco = !efeitoPretoBranco;
+  alert(`Efeito Preto e Branco ${efeitoPretoBranco ? 'ativado' : 'desativado'}`);
+}
+
+// Renderizar final
+btnRender.onclick = async () => {
+  if (!videoFile || trechos.length === 0) {
+    alert('Carregue vídeo e adicione trechos.');
+    return;
+  }
+
+  // Inicializar ffmpeg
+  if (!ffmpeg.isLoaded()) {
+    await ffmpeg.load();
+  }
+
+  // Copiar o arquivo para o ffmpeg
+  ffmpeg.FS('writeFile', 'input.mp4', await fetchFile(videoFile));
+
+  // Lista de comandos para salvar cada trecho como arquivo temporário
+  const arquivoTrechos = [];
+
+  for (let i = 0; i < trechos.length; i++) {
+    const t = trechos[i];
+    const saída = `clip${i}.mp4`;
+
+    // Comando ffmpeg para cortar trecho
+    await ffmpeg.run('-ss', `${t.inicio}`, '-to', `${t.fim}`, '-i', 'input.mp4', '-c', 'copy', saída);
+
+    // Se efeito preto e branco ativado, aplicar filtro
+    if (efeitoPretoBranco) {
+      const saidaCor = `clip${i}_bw.mp4`;
+      await ffmpeg.run('-i', saída, '-vf', 'hue=s=0', saidaCor);
+      arquivoTrechos.push(saidaCor);
+      // deletar arquivo original (opcional)
+      ffmpeg.FS('unlink', saída);
+    } else {
+      arquivoTrechos.push(saída);
+    }
+  }
+
+  // Concatenar os trechos
+  // Cria arquivo de lista para concatenação
+  const listaTxt = arquivoTrechos.map((f, idx) => `file '${f}'`).join('\n');
+  ffmpeg.FS('writeFile', 'file_list.txt', listaTxt);
+
+  // Executar concatenação
+  await ffmpeg.run('-f', 'concat', '-safe', '0', '-i', 'file_list.txt', '-c', 'copy', 'saida_final.mp4');
+
+  // Obter o arquivo final
+  const data = ffmpeg.FS('readFile', 'saida_final.mp4');
+
+  // Criar URL e mostrar no vídeo final
+  const blob = new Blob([data.buffer], { type: 'video/mp4' });
+  const urlFinal = URL.createObjectURL(blob);
+  videoFinal.src = urlFinal;
+
+  // Link para baixar
+  const downloadLink = document.getElementById('downloadLink');
+  downloadLink.href = urlFinal;
+  downloadLink.style.display = 'inline-block';
+  downloadLink.innerText = 'Baixar Vídeo Final';
+
+  // Limpar arquivos do ffmpeg (opcional)
+  arquivoTrechos.forEach(f => ffmpeg.FS('unlink', f));
+  ffmpeg.FS('unlink', 'file_list.txt');
+  ffmpeg.FS('unlink', 'input.mp4');
+  ffmpeg.FS('unlink', 'saida_final.mp4');
+};
+</script>
+
+</body>
+</html>
